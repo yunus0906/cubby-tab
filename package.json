@@ -1,0 +1,26 @@
+{
+  "name": "cubbytab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CubbyTab - 极简、快速、Local First 的 Chrome 标签管理扩展",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "node esbuild.config.ts",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "dev": "node esbuild.config.ts --watch"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}

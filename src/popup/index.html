@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CubbyTab</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="popup-header">
+        <div class="popup-heading">
+          <h1>CubbyTab</h1>
+          <p id="popup-subtitle">当前窗口</p>
+        </div>
+        <button id="refresh-button" class="btn btn-secondary btn-small" type="button">刷新</button>
+      </header>
+      <div id="feedback" class="feedback-area"></div>
+      <section id="popup-content" class="popup-content" aria-live="polite"></section>
+      <footer id="popup-actions" class="popup-actions" hidden>
+        <div class="popup-actions-row">
+          <span id="selection-count" class="selection-count">已选择 0 个</span>
+          <div class="category-field">
+            <label for="category-select">保存到</label>
+            <select id="category-select" class="category-select"></select>
+          </div>
+        </div>
+        <p id="popup-action-hint" class="popup-hint"></p>
+        <div class="popup-button-row">
+          <button id="save-selected-button" class="btn btn-primary" type="button">保存选中</button>
+          <button id="save-all-button" class="btn btn-secondary" type="button">保存全部</button>
+          <button id="save-close-button" class="btn btn-secondary" type="button">保存并关闭</button>
+        </div>
+        <div class="popup-footer-row">
+          <button id="open-manager-button" class="btn btn-link" type="button">打开管理页面</button>
+        </div>
+      </footer>
+    </main>
+    <script src="./index.js" defer></script>
+  </body>
+</html>
