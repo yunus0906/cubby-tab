@@ -328,6 +328,7 @@ export function mergeImport(
         next.tags.push({
           id: newTagId,
           name: imported.name,
+          color: imported.color,
           createdAt: imported.createdAt,
           updatedAt: imported.updatedAt,
         });
@@ -343,6 +344,7 @@ export function mergeImport(
       next.tags.push({
         id: imported.id,
         name: imported.name,
+        color: imported.color,
         createdAt: imported.createdAt,
         updatedAt: imported.updatedAt,
       });

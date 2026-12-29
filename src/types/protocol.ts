@@ -135,11 +135,13 @@ export interface CategoryDeletePayload {
 
 export interface TagCreatePayload {
   name: string;
+  color?: string;
 }
 
 export interface TagRenamePayload {
   tagId: string;
   name: string;
+  color?: string;
 }
 
 export interface TagDeletePayload {

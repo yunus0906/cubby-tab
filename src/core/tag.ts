@@ -7,6 +7,7 @@ import type {
   TagUnassignResult,
   TabRecord,
 } from '../types/index';
+import { DEFAULT_TAG_COLOR, isTagColor } from '../utils/color';
 import { CodedError } from './errors';
 import { canonicalTagIds, mergeTagIds } from './tab';
 
@@ -26,6 +27,13 @@ function normalizeTagName(rawName: unknown): string {
     throw new CodedError('INVALID_INPUT', 'Tag 名称不能为空');
   }
   return trimmed;
+}
+
+function normalizeTagColorInput(rawColor: unknown): string {
+  if (!isTagColor(rawColor)) {
+    throw new CodedError('INVALID_INPUT', 'Tag 颜色无效，需为 #RRGGBB 格式');
+  }
+  return rawColor.toLowerCase();
 }
 
 function assertUniqueName(state: LibraryState, name: string, excludeId?: string): void {
@@ -61,6 +69,7 @@ export function sortTagsForDisplay(tags: readonly Tag[]): Tag[] {
 
 export interface CreateTagOptions {
   name: string;
+  color?: string;
   now: number;
   newId: () => string;
 }
@@ -73,10 +82,12 @@ export interface CreateTagResult {
 export function createTag(state: LibraryState, options: CreateTagOptions): CreateTagResult {
   const name = normalizeTagName(options.name);
   assertUniqueName(state, name);
+  const color = options.color === undefined ? DEFAULT_TAG_COLOR : normalizeTagColorInput(options.color);
   const next = structuredClone(state);
   const tag: Tag = {
     id: options.newId(),
     name,
+    color,
     createdAt: options.now,
     updatedAt: options.now,
   };
@@ -87,6 +98,7 @@ export function createTag(state: LibraryState, options: CreateTagOptions): Creat
 export interface RenameTagOptions {
   tagId: string;
   name: string;
+  color?: string;
   now: number;
 }
 
@@ -102,12 +114,16 @@ export function renameTag(state: LibraryState, options: RenameTagOptions): Renam
   }
   const name = normalizeTagName(options.name);
   assertUniqueName(state, name, tag.id);
+  const color = options.color === undefined ? undefined : normalizeTagColorInput(options.color);
   const next = structuredClone(state);
   const target = next.tags.find((item) => item.id === tag.id);
   if (!target) {
     throw new CodedError('NOT_FOUND', 'Tag 不存在');
   }
   target.name = name;
+  if (color !== undefined) {
+    target.color = color;
+  }
   target.updatedAt = options.now;
   return { state: next, tag: structuredClone(target) };
 }

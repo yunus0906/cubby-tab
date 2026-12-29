@@ -18,10 +18,12 @@ import {
   type ManagerRoute,
 } from '../routes';
 import { clear, el } from '../../ui/dom';
+import { closeActiveActionMenu, createActionMenu, type ActionMenuItem } from '../../ui/actionMenu';
 import { openFormDialog } from '../../ui/dialog';
 import { createFavicon } from '../../ui/favicon';
 import type { Feedback } from '../../ui/feedback';
-import { extractErrorMessage, formatDomain } from '../../ui/format';
+import { extractErrorMessage, formatDateTime, formatDomain } from '../../ui/format';
+import { applyTagColor } from '../../utils/color';
 
 export interface SavedTabsViewDeps {
   client: PageClient;
@@ -353,6 +355,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     const fields = sortedTags.map((tag, index) => ({
       name: `tag_${index}`,
       label: tag.name,
+      color: tag.color,
       type: 'checkbox' as const,
       value: original.has(tag.id),
     }));
@@ -546,6 +549,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     const fields = sortedTags.map((tag, index) => ({
       name: `tag_${index}`,
       label: tag.name,
+      color: tag.color,
       type: 'checkbox' as const,
       value: false,
     }));
@@ -1371,6 +1375,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
           ariaPressed: selectedTagIds.includes(tag.id),
           attrs: { 'data-filter-focus': `tag:${tag.id}`, 'data-tag-id': tag.id },
         });
+        applyTagColor(chip, tag.color);
         chip.addEventListener('click', () => {
           const next = new Set(selectedTagIds);
           if (next.has(tag.id)) {

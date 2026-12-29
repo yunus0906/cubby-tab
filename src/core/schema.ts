@@ -10,6 +10,7 @@ import type {
   TabRecord,
   Tag,
 } from '../types/index';
+import { DEFAULT_TAG_COLOR, isTagColor } from '../utils/color';
 import { DATA_VERSION, DEFAULT_CATEGORY_ID, DEFAULT_CATEGORY_NAME } from '../utils/id';
 import { CodedError } from './errors';
 import { classifyUrl, isHttpUrlString, normalizePattern } from './url';
@@ -121,9 +122,13 @@ function parseTag(value: unknown, path: string, opts: ParseOptions): Tag {
   const obj = asObject(value, path, opts.code);
   const id = asNonEmptyString(readProp(obj, 'id', path, opts.code), `${path}.id`, opts.code);
   const name = asNonEmptyString(readProp(obj, 'name', path, opts.code), `${path}.name`, opts.code);
+  const rawColor = hasOwn(obj, 'color') ? obj.color : DEFAULT_TAG_COLOR;
+  if (!isTagColor(rawColor)) {
+    fail(opts.code, `${path}.color 必须为 #RRGGBB 颜色`);
+  }
   const createdAt = asPositiveInt(readProp(obj, 'createdAt', path, opts.code), `${path}.createdAt`, opts.code);
   const updatedAt = asPositiveInt(readProp(obj, 'updatedAt', path, opts.code), `${path}.updatedAt`, opts.code);
-  return { id, name, createdAt, updatedAt };
+  return { id, name, color: rawColor.toLowerCase(), createdAt, updatedAt };
 }
 
 function parseCanonicalIdList(

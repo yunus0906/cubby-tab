@@ -25,6 +25,7 @@ export interface TabRecord {
 export interface Tag {
   id: TagId;
   name: string;
+  color: string;
   createdAt: number;
   updatedAt: number;
 }

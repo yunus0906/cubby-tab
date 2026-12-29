@@ -650,9 +650,11 @@ export function createLibraryService(deps: LibraryServiceDeps): LibraryService {
   async function createTag(payload: unknown): Promise<TagMutationResult> {
     const obj = asRecord(payload, 'Tag 参数无效');
     const name = readString(readOwn(obj, 'name'), 'Tag 名称无效');
+    const rawColor = readOwn(obj, 'color');
+    const color = rawColor === undefined ? undefined : readString(rawColor, 'Tag 颜色无效');
     const now = clock.now();
     const updated = await repository.update((state) => {
-      const result = createTagInState(state, { name, now, newId: () => ids.newId() });
+      const result = createTagInState(state, { name, color, now, newId: () => ids.newId() });
       return { state: result.state, meta: { tag: result.tag } };
     });
     return updated.meta;
@@ -662,9 +664,11 @@ export function createLibraryService(deps: LibraryServiceDeps): LibraryService {
     const obj = asRecord(payload, 'Tag 参数无效');
     const tagId = readNonEmptyString(readOwn(obj, 'tagId'), 'Tag 参数无效');
     const name = readString(readOwn(obj, 'name'), 'Tag 名称无效');
+    const rawColor = readOwn(obj, 'color');
+    const color = rawColor === undefined ? undefined : readString(rawColor, 'Tag 颜色无效');
     const now = clock.now();
     const updated = await repository.update((state) => {
-      const result = renameTagInState(state, { tagId, name, now });
+      const result = renameTagInState(state, { tagId, name, color, now });
       return { state: result.state, meta: { tag: result.tag } };
     });
     return updated.meta;

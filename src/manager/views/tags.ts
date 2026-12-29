@@ -5,6 +5,7 @@ import { clear, el } from '../../ui/dom';
 import { openFormDialog } from '../../ui/dialog';
 import type { Feedback } from '../../ui/feedback';
 import { extractErrorMessage } from '../../ui/format';
+import { normalizeTagColor, TAG_COLOR_PRESETS } from '../../utils/color';
 import { tagFilterHash } from '../routes';
 
 export interface TagsViewDeps {
@@ -78,13 +79,22 @@ export function createTagsView(deps: TagsViewDeps): TagsView {
           type: 'text',
           placeholder: '输入 Tag 名称',
         },
+        {
+          name: 'color',
+          label: '颜色',
+          type: 'color',
+          value: normalizeTagColor(undefined),
+          options: TAG_COLOR_PRESETS,
+          hint: '选择预设颜色，或点击色块自定义任意颜色。',
+        },
       ],
       confirmLabel: '创建 Tag',
       cancelLabel: '取消',
       onSubmit: async (values) => {
         const name = typeof values.name === 'string' ? values.name : '';
+        const color = typeof values.color === 'string' ? values.color : '';
         try {
-          const result = await deps.client.sendCommand('tag.create', { name });
+          const result = await deps.client.sendCommand('tag.create', { name, color });
           deps.feedback.clear();
           deps.feedback.status(`已创建 Tag「${result.tag.name}」`, 'success');
           return { close: true };
@@ -95,10 +105,10 @@ export function createTagsView(deps: TagsViewDeps): TagsView {
     });
   }
 
-  function openRenameTagDialog(tag: Tag): void {
+  function openEditTagDialog(tag: Tag): void {
     void openFormDialog({
-      title: '重命名 Tag',
-      description: `当前名称：${tag.name}`,
+      title: '编辑 Tag',
+      description: `修改「${tag.name}」的名称与颜色。`,
       fields: [
         {
           name: 'name',
@@ -106,15 +116,24 @@ export function createTagsView(deps: TagsViewDeps): TagsView {
           type: 'text',
           value: tag.name,
         },
+        {
+          name: 'color',
+          label: '颜色',
+          type: 'color',
+          value: normalizeTagColor(tag.color),
+          options: TAG_COLOR_PRESETS,
+          hint: '选择预设颜色，或点击色块自定义任意颜色。',
+        },
       ],
-      confirmLabel: '保存名称',
+      confirmLabel: '保存修改',
       cancelLabel: '取消',
       onSubmit: async (values) => {
         const name = typeof values.name === 'string' ? values.name : '';
+        const color = typeof values.color === 'string' ? values.color : '';
         try {
-          const result = await deps.client.sendCommand('tag.rename', { tagId: tag.id, name });
+          const result = await deps.client.sendCommand('tag.rename', { tagId: tag.id, name, color });
           deps.feedback.clear();
-          deps.feedback.status(`已重命名 Tag 为「${result.tag.name}」`, 'success');
+          deps.feedback.status(`已更新 Tag「${result.tag.name}」`, 'success');
           return { close: true };
         } catch (error) {
           return { close: false, error: extractErrorMessage(error) };
@@ -154,12 +173,14 @@ export function createTagsView(deps: TagsViewDeps): TagsView {
   function createTagRow(tag: Tag, state: LibraryState): HTMLElement {
     const counts = buildTagViewCounts(state, tag);
     const row = el('li', { className: 'tag-item' });
+    row.style.setProperty('--tag-color', normalizeTagColor(tag.color));
     const info = el('div', { className: 'tag-info' });
     const link = el('a', {
       className: 'tag-name-link',
       attrs: { href: tagFilterHash(tag.id) },
       title: '跳转到“所有 Tab”并按该 Tag 筛选',
     });
+    link.appendChild(el('span', { className: 'tag-swatch', ariaHidden: true }));
     link.appendChild(el('span', { className: 'tag-name', text: tag.name }));
     link.appendChild(el('span', { className: 'count-badge', text: counts.countLabel }));
     info.appendChild(link);
@@ -172,16 +193,16 @@ export function createTagsView(deps: TagsViewDeps): TagsView {
     row.appendChild(info);
 
     const actions = el('div', { className: 'tag-actions' });
-    const renameButton = el('button', {
+    const editButton = el('button', {
       className: 'btn btn-secondary btn-small',
       type: 'button',
-      text: '重命名',
-      ariaLabel: `重命名 Tag ${tag.name}`,
+      text: '编辑',
+      ariaLabel: `编辑 Tag ${tag.name}`,
     });
-    renameButton.addEventListener('click', () => {
-      openRenameTagDialog(tag);
+    editButton.addEventListener('click', () => {
+      openEditTagDialog(tag);
     });
-    actions.appendChild(renameButton);
+    actions.appendChild(editButton);
 
     const deleteButton = el('button', {
       className: 'btn btn-danger btn-small',
