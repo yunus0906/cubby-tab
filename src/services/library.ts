@@ -470,12 +470,13 @@ export function createLibraryService(deps: LibraryServiceDeps): LibraryService {
     const obj = asRecord(payload, '打开参数无效');
     const tabIds = readStringArray(readOwn(obj, 'tabIds'), '待打开的记录无效');
     const background = readOptionalBoolean(obj, 'background', false);
-    const windowId = requireManagerWindowId(context);
+    const newWindow = readOptionalBoolean(obj, 'newWindow', false);
+    const windowId = newWindow ? null : requireManagerWindowId(context);
     const state = await repository.get();
     const byId = new Map(state.tabs.map((tab) => [tab.id, tab]));
 
     const failures: OpenFailure[] = [];
-    let openedCount = 0;
+    const valid: Array<{ tabId: string; url: string }> = [];
     for (const tabId of Array.from(new Set(tabIds))) {
       const record = byId.get(tabId);
       if (!record) {
@@ -487,11 +488,33 @@ export function createLibraryService(deps: LibraryServiceDeps): LibraryService {
         failures.push({ tabId, message: '链接无效，无法打开' });
         continue;
       }
+      valid.push({ tabId, url: validation.url });
+    }
+
+    if (valid.length === 0) {
+      return { openedCount: 0, failedCount: failures.length, failures };
+    }
+
+    if (newWindow) {
       try {
-        await browser.createTab({ windowId, url: validation.url, active: !background });
+        await browser.createWindow(valid.map((item) => item.url));
+        return { openedCount: valid.length, failedCount: failures.length, failures };
+      } catch (error) {
+        const message = errorMessage(error, '无法创建新窗口');
+        for (const item of valid) {
+          failures.push({ tabId: item.tabId, message });
+        }
+        return { openedCount: 0, failedCount: failures.length, failures };
+      }
+    }
+
+    let openedCount = 0;
+    for (const item of valid) {
+      try {
+        await browser.createTab({ windowId: windowId as number, url: item.url, active: !background });
         openedCount += 1;
       } catch (error) {
-        failures.push({ tabId, message: errorMessage(error, '打开标签页失败') });
+        failures.push({ tabId: item.tabId, message: errorMessage(error, '打开标签页失败') });
       }
     }
     return { openedCount, failedCount: failures.length, failures };

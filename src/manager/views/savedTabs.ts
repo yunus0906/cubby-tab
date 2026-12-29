@@ -34,6 +34,7 @@ export interface SavedTabsViewDeps {
 
 type SavedTabsRoute = Extract<ManagerRoute, { kind: 'all' } | { kind: 'category' }>;
 type OpenCategoryTarget = 'currentWindow' | 'newWindow' | 'nativeTabGroup';
+type OpenTabMode = 'foreground' | 'background' | 'newWindow';
 type BusyAction =
   | { kind: 'openTab'; tabId: string }
   | { kind: 'openCategory'; target: OpenCategoryTarget }
@@ -140,6 +141,16 @@ export function describeNativeGroupResult(
 }
 
 const ALL_CATEGORY_VALUE = '__all__';
+
+function resolveOpenMode(event: Pick<MouseEvent, 'shiftKey' | 'ctrlKey' | 'metaKey'>): OpenTabMode {
+  if (event.shiftKey) {
+    return 'newWindow';
+  }
+  if (event.ctrlKey || event.metaKey) {
+    return 'background';
+  }
+  return 'foreground';
+}
 
 function tabsInCategory(state: LibraryState, categoryId: string): TabRecord[] {
   return state.tabs
@@ -423,6 +434,55 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     });
   }
 
+  function openRemoveTagDialog(tab: TabRecord, state: LibraryState): void {
+    const assignedTags = sortTagsForDisplay(
+      state.tags.filter((tag) => tab.tagIds.includes(tag.id)),
+    );
+    if (assignedTags.length === 0) {
+      deps.feedback.clear();
+      deps.feedback.status(`「${tab.title}」当前没有可移除的 Tag。`, 'info');
+      return;
+    }
+    const fields = assignedTags.map((tag, index) => ({
+      name: `tag_${index}`,
+      label: tag.name,
+      color: tag.color,
+      type: 'checkbox' as const,
+      value: true,
+    }));
+    void openFormDialog({
+      title: '移除 Tag',
+      description: `勾选要从「${tab.title}」移除的 Tag。`,
+      fields,
+      confirmLabel: '移除所选 Tag',
+      cancelLabel: '取消',
+      onSubmit: async (values) => {
+        const chosen = assignedTags.filter((_, index) => values[`tag_${index}`] === true);
+        if (chosen.length === 0) {
+          return { close: false, error: '请至少选择一个要移除的 Tag' };
+        }
+        try {
+          const result = await deps.client.sendCommand('tag.unassign', {
+            tabIds: [tab.id],
+            tagIds: chosen.map((tag) => tag.id),
+          });
+          deps.feedback.clear();
+          if (result.unassignedCount === 0) {
+            deps.feedback.status(`「${tab.title}」已不存在，Tag 未移除。`, 'info');
+          } else {
+            deps.feedback.status(
+              `已从「${tab.title}」移除 Tag：${chosen.map((tag) => tag.name).join('、')}`,
+              'success',
+            );
+          }
+          return { close: true };
+        } catch (error) {
+          return { close: false, error: extractErrorMessage(error) };
+        }
+      },
+    });
+  }
+
   function openBatchMoveDialog(tabs: readonly TabRecord[], state: LibraryState): void {
     if (tabs.length === 0) {
       return;
@@ -495,18 +555,27 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     });
   }
 
-  function openBatchDeleteDialog(tabs: readonly TabRecord[]): void {
+  function openDeleteDialog(tabs: readonly TabRecord[]): void {
     if (tabs.length === 0) {
+      return;
+    }
+    const multiple = tabs.length > 1;
+    const single = tabs[0];
+    if (!multiple && single === undefined) {
       return;
     }
     const tabIds = tabs.map((tab) => tab.id);
     void openFormDialog({
-      title: '批量删除 Tab',
-      description: `确定将选中的 ${tabs.length} 个 Tab 移入回收站吗？`,
-      details: [
-        `将为每个被删除的 Tab 生成一条回收站记录（共 ${tabs.length} 条）。`,
-        '删除后可在回收站中恢复；不会关闭浏览器中已打开的标签页。',
-      ],
+      title: multiple ? '批量删除 Tab' : '删除 Tab',
+      description: multiple
+        ? `确定将选中的 ${tabs.length} 个 Tab 移入回收站吗？`
+        : `确定将「${single?.title ?? ''}」移入回收站吗？`,
+      details: multiple
+        ? [
+            `将为每个被删除的 Tab 生成一条回收站记录（共 ${tabs.length} 条）。`,
+            '删除后可在回收站中恢复；不会关闭浏览器中已打开的标签页。',
+          ]
+        : ['删除后可在回收站中恢复；不会关闭浏览器中已打开的标签页。'],
       confirmLabel: '移入回收站',
       cancelLabel: '取消',
       danger: true,
@@ -514,12 +583,14 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
         try {
           const result = await deps.client.sendCommand('tabs.delete', { tabIds });
           deps.feedback.clear();
-          const lines = [`已移入回收站 ${result.deletedCount} 个 Tab`];
+          const lines = multiple
+            ? [`已移入回收站 ${result.deletedCount} 个 Tab`]
+            : [`「${single?.title ?? ''}」已移入回收站`];
           if (result.skippedCount > 0) {
             lines.push(`跳过 ${result.skippedCount} 个（记录已不存在）`);
           }
           deps.feedback.summary(
-            '批量删除完成',
+            multiple ? '批量删除完成' : '删除完成',
             lines,
             result.deletedCount > 0 ? 'success' : 'info',
           );
@@ -648,21 +719,42 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     }
   }
 
-  async function openTab(tabId: string, title: string): Promise<void> {
+  async function openTab(tabId: string, title: string, mode: OpenTabMode): Promise<void> {
     if (isBusy()) {
+      return;
+    }
+    const payload =
+      mode === 'background'
+        ? { tabIds: [tabId], background: true }
+        : mode === 'newWindow'
+          ? { tabIds: [tabId], newWindow: true }
+          : { tabIds: [tabId], background: false };
+    if (mode === 'background') {
+      try {
+        const result = await deps.client.sendCommand('tabs.open', payload);
+        deps.feedback.clear();
+        if (result.failedCount > 0) {
+          const message = result.failures[0]?.message ?? '未知原因';
+          deps.feedback.error(`后台打开「${title}」失败：${message}`);
+        } else {
+          deps.feedback.status(`已在后台打开「${title}」`, 'success');
+        }
+      } catch (error) {
+        deps.feedback.clear();
+        deps.feedback.error(`后台打开失败：${extractErrorMessage(error)}`);
+      }
       return;
     }
     busyAction = { kind: 'openTab', tabId };
     deps.requestRender();
     try {
-      const result = await deps.client.sendCommand('tabs.open', {
-        tabIds: [tabId],
-        background: false,
-      });
+      const result = await deps.client.sendCommand('tabs.open', payload);
       deps.feedback.clear();
       if (result.failedCount > 0) {
         const message = result.failures[0]?.message ?? '未知原因';
         deps.feedback.error(`打开「${title}」失败：${message}`);
+      } else if (mode === 'newWindow') {
+        deps.feedback.status(`已在新窗口打开「${title}」`, 'success');
       } else {
         deps.feedback.status(`已打开「${title}」`, 'success');
       }
@@ -1004,113 +1096,151 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     const mainButton = el('button', {
       className: 'saved-tab-main',
       type: 'button',
-      title: tab.url,
+      title: `打开「${tab.title}」（Ctrl 后台打开，Shift 新窗口）`,
       attrs: { 'data-tab-focus-id': tab.id },
     });
     mainButton.disabled = disabled;
     if (opening) {
       mainButton.setAttribute('aria-busy', 'true');
     }
-    mainButton.appendChild(el('span', { className: 'saved-tab-title', title: tab.title, text: tab.title }));
-    const domain = formatDomain(tab.url);
     mainButton.appendChild(
-      el('span', {
-        className: 'saved-tab-helper',
-        title: tab.url,
-        text: domain !== '' ? domain : tab.url,
-      }),
+      el('span', { className: 'saved-tab-title', title: tab.url, text: tab.title }),
     );
-    const tagNames = sortTagsForDisplay(state.tags.filter((tag) => tab.tagIds.includes(tag.id))).map(
-      (tag) => tag.name,
-    );
-    if (tagNames.length > 0) {
-      const tagRow = el('span', { className: 'saved-tab-tags' });
-      for (const name of tagNames) {
-        tagRow.appendChild(el('span', { className: 'tag-chip', text: name }));
-      }
-      mainButton.appendChild(tagRow);
+    const domain = formatDomain(tab.url);
+    if (domain !== '') {
+      mainButton.appendChild(el('span', { className: 'saved-tab-domain', title: tab.url, text: domain }));
     }
-    mainButton.addEventListener('click', () => {
-      void openTab(tab.id, tab.title);
+    mainButton.addEventListener('click', (event) => {
+      void openTab(tab.id, tab.title, resolveOpenMode(event));
     });
     row.appendChild(mainButton);
 
-    if (reorder) {
-      const upButton = el('button', {
-        className: 'btn btn-secondary btn-small',
-        type: 'button',
-        text: '上移',
-        ariaLabel: `上移 ${tab.title}`,
-      });
-      const atTop = reorder.index <= 0;
-      upButton.disabled = disabled || !reorder.allowed || atTop;
-      upButton.title = !reorder.allowed
-        ? (reorder.disabledReason ?? '当前不可排序')
-        : atTop
-          ? '已在分类顶部'
-          : '上移一位（Alt+↑）';
-      upButton.addEventListener('click', () => {
-        moveTabBy(reorder, tab, -1);
-      });
-      row.appendChild(upButton);
-
-      const downButton = el('button', {
-        className: 'btn btn-secondary btn-small',
-        type: 'button',
-        text: '下移',
-        ariaLabel: `下移 ${tab.title}`,
-      });
-      const atBottom = reorder.index >= reorder.orderedIds.length - 1;
-      downButton.disabled = disabled || !reorder.allowed || atBottom;
-      downButton.title = !reorder.allowed
-        ? (reorder.disabledReason ?? '当前不可排序')
-        : atBottom
-          ? '已在分类底部'
-          : '下移一位（Alt+↓）';
-      downButton.addEventListener('click', () => {
-        moveTabBy(reorder, tab, 1);
-      });
-      row.appendChild(downButton);
+    const tags = sortTagsForDisplay(state.tags.filter((tag) => tab.tagIds.includes(tag.id)));
+    const tagNames = tags.map((tag) => tag.name);
+    const tagCell = el('span', { className: 'saved-tab-tags' });
+    if (tags.length > 0) {
+      tagCell.title = `Tag：${tagNames.join('、')}`;
+      for (const tag of tags.slice(0, 2)) {
+        const chip = el('span', { className: 'tag-chip', text: tag.name });
+        applyTagColor(chip, tag.color);
+        tagCell.appendChild(chip);
+      }
+      if (tags.length > 2) {
+        tagCell.appendChild(
+          el('span', {
+            className: 'tag-more',
+            text: `+${tags.length - 2}`,
+            title: `Tag：${tagNames.join('、')}`,
+          }),
+        );
+      }
     }
+    row.appendChild(tagCell);
 
-    const moveButton = el('button', {
-      className: 'btn btn-secondary btn-small',
+    const savedAt = formatDateTime(tab.createdAt);
+    const timeCell = el('time', {
+      className: 'saved-tab-time',
+      title: savedAt !== '' ? `保存于 ${savedAt}` : undefined,
+    });
+    if (savedAt !== '') {
+      timeCell.textContent = savedAt;
+      timeCell.dateTime = new Date(tab.createdAt).toISOString();
+    }
+    row.appendChild(timeCell);
+
+    const actions = el('div', { className: 'saved-tab-actions' });
+    const openButton = el('button', {
+      className: 'saved-quick-action',
       type: 'button',
-      text: '移动',
-      ariaLabel: `移动 ${tab.title}`,
+      text: opening ? '打开中…' : '打开',
+      title: `打开「${tab.title}」（Ctrl 后台打开，Shift 新窗口）`,
+      ariaLabel: `打开 ${tab.title}`,
+      disabled,
     });
-    moveButton.disabled = disabled || !hasMoveTarget;
-    if (!hasMoveTarget) {
-      moveButton.title = '暂无可移动到的其他分类';
-    }
-    moveButton.addEventListener('click', () => {
-      openMoveDialog(tab, state);
+    openButton.addEventListener('click', (event) => {
+      void openTab(tab.id, tab.title, resolveOpenMode(event));
     });
-    row.appendChild(moveButton);
-
     const tagButton = el('button', {
-      className: 'btn btn-secondary btn-small',
+      className: 'saved-quick-action',
       type: 'button',
-      text: 'Tag',
+      text: '标签',
+      title: `编辑「${tab.title}」的 Tag`,
       ariaLabel: `编辑 ${tab.title} 的 Tag`,
+      disabled,
     });
-    tagButton.disabled = disabled;
     tagButton.addEventListener('click', () => {
       openTagDialog(tab, state);
     });
-    row.appendChild(tagButton);
+    actions.appendChild(openButton);
+    actions.appendChild(tagButton);
 
-    const openButton = el('button', {
-      className: 'btn btn-secondary btn-small',
-      type: 'button',
-      text: opening ? '打开中…' : '打开',
-      ariaLabel: `打开 ${tab.title}`,
-    });
-    openButton.disabled = disabled;
-    openButton.addEventListener('click', () => {
-      void openTab(tab.id, tab.title);
-    });
-    row.appendChild(openButton);
+    const menuItems: ActionMenuItem[] = [];
+    if (reorder) {
+      const reorderDisabledReason = reorder.disabledReason ?? '当前不可排序';
+      const atTop = reorder.index <= 0;
+      menuItems.push(
+        {
+          label: '上移',
+          onSelect: () => {
+            moveTabBy(reorder, tab, -1);
+          },
+          disabled: disabled || !reorder.allowed || atTop,
+          disabledReason: !reorder.allowed
+            ? reorderDisabledReason
+            : atTop
+              ? '已在分类顶部'
+              : undefined,
+        },
+        {
+          label: '下移',
+          onSelect: () => {
+            moveTabBy(reorder, tab, 1);
+          },
+          disabled: disabled || !reorder.allowed || reorder.index >= reorder.orderedIds.length - 1,
+          disabledReason: !reorder.allowed
+            ? reorderDisabledReason
+            : reorder.index >= reorder.orderedIds.length - 1
+              ? '已在分类底部'
+              : undefined,
+        },
+      );
+    }
+    menuItems.push(
+      {
+        label: '移动到分类…',
+        onSelect: () => {
+          openMoveDialog(tab, state);
+        },
+        disabled: disabled || !hasMoveTarget,
+        disabledReason: hasMoveTarget ? undefined : '暂无可移动到的其他分类',
+      },
+      {
+        label: '移除 Tag…',
+        onSelect: () => {
+          openRemoveTagDialog(tab, state);
+        },
+        disabled: disabled || tagNames.length === 0,
+        disabledReason: tagNames.length === 0 ? '该 Tab 当前没有 Tag' : undefined,
+      },
+      {
+        label: '移入回收站…',
+        onSelect: () => {
+          openDeleteDialog([tab]);
+        },
+        disabled,
+        danger: true,
+        separatorBefore: true,
+      },
+    );
+
+    actions.appendChild(
+      createActionMenu({
+        label: `更多操作：${tab.title}`,
+        items: menuItems,
+        disabled,
+      }),
+    );
+    row.appendChild(actions);
     return row;
   }
 
@@ -1150,7 +1280,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     toolbar: readonly Node[],
   ): { header: HTMLElement; countEl: HTMLElement } {
     const countEl = el('span', { className: 'view-count' });
-    const header = el('header', { className: 'view-header' });
+    const header = el('header', { className: 'view-header saved-view-header' });
     const heading = el(
       'div',
       { className: 'view-heading' },
@@ -1214,68 +1344,63 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       void openCategory(category.id, category.name, 'currentWindow', tabs);
     });
 
-    const newWindowButton = el('button', {
-      className: 'btn btn-secondary btn-small',
-      type: 'button',
-      text:
-        busyAction?.kind === 'openCategory' && busyAction.target === 'newWindow'
-          ? '正在打开…'
-          : '在新窗口打开整个分类',
-    });
-    newWindowButton.disabled = busy;
-    newWindowButton.addEventListener('click', () => {
-      void openCategory(category.id, category.name, 'newWindow', tabs);
-    });
-
-    const nativeGroupButton = el('button', {
-      className: 'btn btn-secondary btn-small',
-      type: 'button',
-      text:
-        busyAction?.kind === 'openCategory' && busyAction.target === 'nativeTabGroup'
-          ? '正在分组…'
-          : '打开为原生标签组',
-      title: '在 Manager 所在当前窗口打开分类并创建 Chrome 原生标签组',
-    });
-    nativeGroupButton.disabled = busy;
-    nativeGroupButton.addEventListener('click', () => {
-      void openCategory(category.id, category.name, 'nativeTabGroup', tabs);
-    });
-
-    const toolbar: Node[] = [
-      createNewCategoryButton(),
-      currentWindowButton,
-      newWindowButton,
-      nativeGroupButton,
+    const menuItems: ActionMenuItem[] = [
+      {
+        label: '新建分类…',
+        onSelect: openCreateCategoryDialog,
+        disabled: busy,
+      },
+      {
+        label: '在新窗口打开整个分类',
+        onSelect: () => {
+          void openCategory(category.id, category.name, 'newWindow', tabs);
+        },
+        disabled: busy,
+        separatorBefore: true,
+      },
+      {
+        label: '打开为原生标签组',
+        onSelect: () => {
+          void openCategory(category.id, category.name, 'nativeTabGroup', tabs);
+        },
+        disabled: busy,
+      },
     ];
 
     if (category.id !== 'default') {
-      const renameButton = el('button', {
-        className: 'btn btn-secondary btn-small',
-        type: 'button',
-        text: '重命名分类',
-      });
-      renameButton.disabled = busy;
-      renameButton.addEventListener('click', () => {
-        openRenameCategoryDialog(category);
-      });
-      toolbar.push(renameButton);
-
       const ruleCount = state.rules.filter(
         (rule) => rule.targetCategoryId === category.id,
       ).length;
-      const deleteButton = el('button', {
-        className: 'btn btn-danger btn-small',
-        type: 'button',
-        text: '删除分类',
-      });
-      deleteButton.disabled = busy;
-      deleteButton.addEventListener('click', () => {
-        openDeleteCategoryDialog(category, tabs, ruleCount);
-      });
-      toolbar.push(deleteButton);
+      menuItems.push(
+        {
+          label: '重命名分类…',
+          onSelect: () => {
+            openRenameCategoryDialog(category);
+          },
+          disabled: busy,
+          separatorBefore: true,
+        },
+        {
+          label: '删除分类…',
+          onSelect: () => {
+            openDeleteCategoryDialog(category, tabs, ruleCount);
+          },
+          disabled: busy,
+          danger: true,
+        },
+      );
     }
 
-    return toolbar;
+    return [
+      currentWindowButton,
+      createActionMenu({
+        label: '更多分类操作',
+        items: menuItems,
+        triggerText: '更多',
+        triggerClassName: 'btn btn-secondary btn-small saved-more-trigger',
+        disabled: busy,
+      }),
+    ];
   }
 
   function resetFilters(): void {
@@ -1290,24 +1415,38 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     view: HTMLElement,
     state: LibraryState,
     route: SavedTabsRoute,
+    scroller: HTMLElement,
   ): void {
     const isAll = route.kind === 'all';
+    const backToTopButton = el('button', {
+      className: 'icon-button saved-top-button',
+      type: 'button',
+      text: '↑',
+      title: '回到顶部',
+      ariaLabel: '回到顶部',
+    });
+    backToTopButton.addEventListener('click', () => {
+      scroller.scrollTop = 0;
+    });
     let category: Category | undefined;
     const { header, countEl } = (() => {
       if (isAll) {
-        return createHeader('所有 Tab', [createNewCategoryButton()]);
+        return createHeader('所有 Tab', [createNewCategoryButton(), backToTopButton]);
       }
       category = state.categories.find((item) => item.id === route.categoryId);
       if (!category) {
-        return createHeader('分类不存在', []);
+        return createHeader('分类不存在', [backToTopButton]);
       }
       const categoryTabs = tabsInCategory(state, category.id);
-      return createHeader(category.name, createCategoryToolbar(category, state, categoryTabs));
+      return createHeader(category.name, [
+        ...createCategoryToolbar(category, state, categoryTabs),
+        backToTopButton,
+      ]);
     })();
-    view.appendChild(header);
 
     if (!isAll && !category) {
       countEl.textContent = formatSavedMatchCount(0, 0);
+      view.appendChild(header);
       view.appendChild(createEmptyPanel('该分类不存在或已删除。'));
       return;
     }
@@ -1317,7 +1456,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       fixedCategory === undefined ? 0 : tabsInCategory(state, fixedCategory.id).length;
 
     const keywordInput = el('input', {
-      className: 'filter-input',
+      className: 'filter-input filter-keyword-input',
       type: 'search',
       placeholder: '搜索标题或 URL',
       value: keywordFilter,
@@ -1326,11 +1465,12 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     });
     keywordInput.addEventListener('input', () => {
       keywordFilter = keywordInput.value;
+      scroller.scrollTop = 0;
       refreshResults();
     });
 
     const categorySelect = el('select', {
-      className: 'filter-select',
+      className: 'filter-select filter-category-select',
       ariaLabel: '分类筛选',
       attrs: { 'data-filter-focus': 'category' },
     });
@@ -1345,6 +1485,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       categorySelect.addEventListener('change', () => {
         allCategoryFilterId =
           categorySelect.value === ALL_CATEGORY_VALUE ? null : categorySelect.value;
+        scroller.scrollTop = 0;
         refreshResults();
       });
     } else if (fixedCategory) {
@@ -1384,6 +1525,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
             next.add(tag.id);
           }
           selectedTagIds = sanitizeSelectedTagIds(state.tags, [...next]);
+          scroller.scrollTop = 0;
           refreshResults();
         });
         tagChips.push(chip);
@@ -1392,59 +1534,57 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
     }
 
     const clearButton = el('button', {
-      className: 'btn btn-secondary btn-small',
+      className: 'btn btn-secondary btn-small filter-clear',
       type: 'button',
       text: '清除筛选',
       attrs: { 'data-filter-focus': 'clear' },
     });
     clearButton.addEventListener('click', () => {
       resetFilters();
+      scroller.scrollTop = 0;
       refreshResults();
     });
 
     const filterBar = el(
       'section',
       { className: 'filter-bar', role: 'search', ariaLabel: '搜索与筛选已保存 Tab' },
-      el(
-        'label',
-        { className: 'filter-field filter-keyword-field' },
-        el('span', { className: 'filter-label', text: '关键字' }),
-        keywordInput,
-      ),
-      el(
-        'label',
-        { className: 'filter-field' },
-        el('span', { className: 'filter-label', text: '分类' }),
-        categorySelect,
-      ),
+      keywordInput,
+      categorySelect,
       el(
         'div',
-        { className: 'filter-field filter-tag-field' },
-        el('span', { className: 'filter-label', text: 'Tag（同时包含）' }),
+        { className: 'filter-tag-field', title: 'Tag（需同时包含所选 Tag）' },
+        el('span', { className: 'filter-tag-prefix', text: 'Tag' }),
         tagsWrap,
       ),
       clearButton,
     );
-    view.appendChild(filterBar);
 
     const selectedCountEl = el('span', {
       className: 'batch-selection-count',
       text: '已选 0 个',
       attrs: { 'data-batch-count': 'true', 'aria-live': 'polite' },
     });
+    let columnSelectAll: HTMLInputElement | null = null;
+    const setAllVisibleSelected = (selected: boolean): void => {
+      if (isBusy() || visibleTabs.length === 0) {
+        return;
+      }
+      for (const tab of visibleTabs) {
+        if (selected) {
+          selectedTabIds.add(tab.id);
+        } else {
+          selectedTabIds.delete(tab.id);
+        }
+      }
+      refreshResults();
+    };
     const selectAllButton = el('button', {
       className: 'btn btn-secondary btn-small',
       type: 'button',
       text: '选择全部可见项',
     });
     selectAllButton.addEventListener('click', () => {
-      if (isBusy() || visibleTabs.length === 0) {
-        return;
-      }
-      for (const tab of visibleTabs) {
-        selectedTabIds.add(tab.id);
-      }
-      refreshResults();
+      setAllVisibleSelected(true);
     });
     const clearSelectionButton = el('button', {
       className: 'btn btn-secondary btn-small',
@@ -1494,7 +1634,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       if (selected.length === 0) {
         return;
       }
-      openBatchDeleteDialog(selected);
+      openDeleteDialog(selected);
     });
     const batchTagAddButton = el('button', {
       className: 'btn btn-secondary btn-small',
@@ -1533,19 +1673,9 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       batchTagAddButton,
       batchTagRemoveButton,
     ];
-    syncBatchControls = () => {
-      const busy = isBusy();
-      const count = selectedTabIds.size;
-      selectedCountEl.textContent = `已选 ${count} 个`;
-      selectAllButton.disabled = busy || visibleTabs.length === 0;
-      clearSelectionButton.disabled = busy || count === 0;
-      for (const button of batchActionButtons) {
-        button.disabled = busy || count === 0;
-      }
-    };
     const batchBar = el(
       'section',
-      { className: 'batch-bar', role: 'toolbar', ariaLabel: '批量操作' },
+      { className: 'batch-bar', role: 'toolbar', ariaLabel: '批量操作', hidden: true },
       el(
         'div',
         { className: 'batch-bar-group' },
@@ -1564,12 +1694,65 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
         batchTagRemoveButton,
       ),
     );
-    view.appendChild(batchBar);
+    syncBatchControls = () => {
+      const busy = isBusy();
+      const count = selectedTabIds.size;
+      selectedCountEl.textContent = `已选 ${count} 个`;
+      batchBar.hidden = count === 0;
+      selectAllButton.disabled = busy || visibleTabs.length === 0;
+      clearSelectionButton.disabled = busy || count === 0;
+      for (const button of batchActionButtons) {
+        button.disabled = busy || count === 0;
+      }
+      if (columnSelectAll !== null) {
+        const visibleCount = visibleTabs.length;
+        const selectedVisibleCount = visibleTabs.filter((tab) => selectedTabIds.has(tab.id)).length;
+        columnSelectAll.disabled = busy || visibleCount === 0;
+        columnSelectAll.checked = visibleCount > 0 && selectedVisibleCount === visibleCount;
+        columnSelectAll.indeterminate =
+          selectedVisibleCount > 0 && selectedVisibleCount < visibleCount;
+      }
+    };
+
+    view.appendChild(
+      el('div', { className: 'saved-sticky-top' }, header, filterBar, batchBar),
+    );
 
     const reorderNoteHost = el('div', { className: 'reorder-note-host' });
     view.appendChild(reorderNoteHost);
     const resultsHost = el('div', { className: 'saved-results' });
     view.appendChild(resultsHost);
+
+    const createListHeader = (reorder: boolean): HTMLElement => {
+      const selectAllCheckbox = el('input', {
+        className: 'row-select-checkbox',
+        type: 'checkbox',
+        ariaLabel: '选择全部可见项',
+      });
+      selectAllCheckbox.addEventListener('change', () => {
+        setAllVisibleSelected(selectAllCheckbox.checked);
+      });
+      columnSelectAll = selectAllCheckbox;
+      const spacer = (): HTMLElement =>
+        el('span', { attrs: { 'aria-hidden': 'true' } });
+      const row = el(
+        'div',
+        {
+          className: reorder
+            ? 'saved-list-header saved-list-header-reorder'
+            : 'saved-list-header',
+        },
+        selectAllCheckbox,
+        reorder ? spacer() : null,
+        spacer(),
+        el('span', { className: 'saved-list-head-title', text: '标题' }),
+        el('span', { className: 'saved-list-head-tags', text: 'Tag' }),
+        el('span', { className: 'saved-list-head-time', text: '保存于' }),
+        el('span', { attrs: { 'aria-hidden': 'true' } }),
+      );
+      syncBatchControls();
+      return row;
+    };
 
     const orderedTabs = fixedCategory ? tabsInCategory(state, fixedCategory.id) : [];
     const orderedIds = orderedTabs.map((tab) => tab.id);
@@ -1597,10 +1780,12 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
         chip.setAttribute('aria-pressed', selected ? 'true' : 'false');
         chip.className = selected ? 'filter-tag-chip is-selected' : 'filter-tag-chip';
       }
-      clearButton.disabled =
-        keywordFilter === '' &&
-        selectedTagIds.length === 0 &&
-        (!isAll || allCategoryFilterId === null);
+      const filtersActive =
+        keywordFilter !== '' ||
+        selectedTagIds.length > 0 ||
+        (isAll && allCategoryFilterId !== null);
+      clearButton.disabled = !filtersActive;
+      clearButton.hidden = !filtersActive;
       visibleTabs = outcome.tabs;
       const visibleIds = new Set(visibleTabs.map((tab) => tab.id));
       for (const selectedId of Array.from(selectedTabIds)) {
@@ -1610,7 +1795,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       }
       syncBatchControls();
       const availability: SavedReorderAvailability = {
-        isAllView: !isAll,
+        isAllView: isAll,
         narrowed: outcome.narrowed,
       };
       const reorderNotice = reorderDisabledNotice(availability);
@@ -1659,6 +1844,8 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
         return;
       }
 
+      resultsHost.appendChild(createListHeader(!isAll));
+
       if (isAll) {
         for (const groupCategory of sortCategoriesForSidebar(state.categories)) {
           const tabs = outcome.tabs.filter((tab) => tab.categoryId === groupCategory.id);
@@ -1686,7 +1873,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       if (!fixedCategory) {
         return;
       }
-      const list = el('ul', { className: 'saved-tab-list' });
+      const list = el('ul', { className: 'saved-tab-list saved-tab-list-reorder' });
       for (const tab of outcome.tabs) {
         const reorderContext: RowReorderContext = {
           categoryId: fixedCategory.id,
@@ -1747,6 +1934,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
   return {
     render(container, state, route) {
       const focusSnapshot = captureFocus(container);
+      closeActiveActionMenu();
       resetDragState();
       const routeKey = savedRouteKey(route);
       if (routeKey !== lastRouteKey) {
@@ -1756,6 +1944,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
           selectedTagIds = [route.tagId];
         }
         lastRouteKey = routeKey;
+        container.scrollTop = 0;
       }
       keywordFilter = typeof keywordFilter === 'string' ? keywordFilter : '';
       selectedTagIds = sanitizeSelectedTagIds(state.tags, selectedTagIds);
@@ -1769,7 +1958,7 @@ export function createSavedTabsView(deps: SavedTabsViewDeps): SavedTabsView {
       lastRoute = route;
       clear(container);
       const view = el('div', { className: 'view saved-view' });
-      renderSavedView(view, state, route);
+      renderSavedView(view, state, route, container);
       container.appendChild(view);
       restoreFocus(container, focusSnapshot);
     },

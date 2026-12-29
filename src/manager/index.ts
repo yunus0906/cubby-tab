@@ -1,5 +1,6 @@
 import { createChromePageClient } from '../adapters/chrome';
 import type { LibraryState } from '../types/index';
+import { closeActiveActionMenu } from '../ui/actionMenu';
 import { clear, el, requireQuery } from '../ui/dom';
 import { createFeedback } from '../ui/feedback';
 import { describeCommandError } from '../ui/format';
@@ -28,6 +29,7 @@ let state: LibraryState | null = null;
 let loading = true;
 let loadError: string | null = null;
 let activeOpenScope: OpenTabsScope | null = null;
+let lastRenderedHash: string | null = null;
 
 const STATIC_LINK_LABELS: Record<StaticRouteKind, string> = {
   all: '所有 Tab',
@@ -133,6 +135,12 @@ function renderPlaceholder(): void {
 
 function render(): void {
   const route = currentRoute();
+  const currentHash = window.location.hash;
+  if (lastRenderedHash !== null && currentHash !== lastRenderedHash) {
+    content.scrollTop = 0;
+  }
+  lastRenderedHash = currentHash;
+  closeActiveActionMenu();
   renderSidebar(route);
   if (route.kind !== 'current' && route.kind !== 'all-windows') {
     activeOpenScope = null;

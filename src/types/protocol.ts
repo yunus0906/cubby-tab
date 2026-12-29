@@ -93,6 +93,7 @@ export interface SaveAcrossWindowsPayload {
 export interface OpenSavedTabsPayload {
   tabIds: string[];
   background?: boolean;
+  newWindow?: boolean;
 }
 
 export interface OpenCategoryPayload {
