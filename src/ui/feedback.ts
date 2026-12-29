@@ -20,26 +20,56 @@ function createCloseButton(onClose: () => void): HTMLButtonElement {
   return button;
 }
 
+const AUTO_DISMISS_MS = 3000;
+const LEAVE_MS = 160;
+
 export function createFeedback(container: HTMLElement): Feedback {
   container.classList.add('feedback-area');
+  const timers = new Map<HTMLElement, number>();
+
+  function cancelTimer(item: HTMLElement): void {
+    const timer = timers.get(item);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timers.delete(item);
+    }
+  }
+
+  function dismiss(item: HTMLElement): void {
+    cancelTimer(item);
+    if (!item.isConnected || item.classList.contains('is-leaving')) {
+      return;
+    }
+    item.classList.add('is-leaving');
+    const timer = window.setTimeout(() => {
+      timers.delete(item);
+      item.remove();
+    }, LEAVE_MS);
+    timers.set(item, timer);
+  }
 
   function appendItem(tone: FeedbackTone, role: 'status' | 'alert', build: (item: HTMLElement) => void): void {
     const item = el('div', { className: `feedback-item feedback-${tone}`, role });
     build(item);
     container.appendChild(item);
+    const timer = window.setTimeout(() => {
+      timers.delete(item);
+      dismiss(item);
+    }, AUTO_DISMISS_MS);
+    timers.set(item, timer);
   }
 
   function status(message: string, tone: 'info' | 'success' = 'info'): void {
     appendItem(tone, 'status', (item) => {
       item.appendChild(el('span', { className: 'feedback-text', text: message }));
-      item.appendChild(createCloseButton(() => item.remove()));
+      item.appendChild(createCloseButton(() => dismiss(item)));
     });
   }
 
   function error(message: string): void {
     appendItem('error', 'alert', (item) => {
       item.appendChild(el('span', { className: 'feedback-text', text: message }));
-      item.appendChild(createCloseButton(() => item.remove()));
+      item.appendChild(createCloseButton(() => dismiss(item)));
     });
   }
 
@@ -56,11 +86,15 @@ export function createFeedback(container: HTMLElement): Feedback {
         body.appendChild(list);
       }
       item.appendChild(body);
-      item.appendChild(createCloseButton(() => item.remove()));
+      item.appendChild(createCloseButton(() => dismiss(item)));
     });
   }
 
   function clearAll(): void {
+    for (const timer of timers.values()) {
+      window.clearTimeout(timer);
+    }
+    timers.clear();
     clear(container);
   }
 
