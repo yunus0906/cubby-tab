@@ -1,3 +1,4 @@
+import { normalizeTagColor } from '../utils/color';
 import { el } from './dom';
 
 export interface SelectOption {
@@ -8,11 +9,12 @@ export interface SelectOption {
 export interface FormDialogField {
   name: string;
   label: string;
-  type?: 'text' | 'select' | 'checkbox';
+  type?: 'text' | 'select' | 'checkbox' | 'radio' | 'color';
   value?: string | boolean;
   options?: readonly SelectOption[];
   placeholder?: string;
   hint?: string;
+  color?: string;
 }
 
 export interface FormDialogSubmitResult {
@@ -85,11 +87,39 @@ export function openFormDialog(
   }
 
   const fieldElements = new Map<string, HTMLInputElement | HTMLSelectElement>();
+  const radioGroups = new Map<string, HTMLInputElement[]>();
   if (fields.length > 0) {
     const fieldsContainer = el('div', { className: 'dialog-fields' });
     for (const field of fields) {
       const inputId = `${titleId}-field-${field.name}`;
       const type = field.type ?? 'text';
+      if (type === 'radio') {
+        const group = el('fieldset', { className: 'dialog-radio-group' });
+        group.appendChild(el('legend', { className: 'dialog-field-label', text: field.label }));
+        const optionsWrap = el('div', { className: 'dialog-radio-options' });
+        const inputs: HTMLInputElement[] = [];
+        (field.options ?? []).forEach((option, index) => {
+          const radioId = `${inputId}-${index}`;
+          const input = el('input', {
+            id: radioId,
+            name: field.name,
+            type: 'radio',
+            value: option.value,
+            checked: field.value === option.value,
+          });
+          inputs.push(input);
+          optionsWrap.appendChild(
+            el('label', { className: 'dialog-radio-option', attrs: { for: radioId } }, input, el('span', { text: option.label })),
+          );
+        });
+        radioGroups.set(field.name, inputs);
+        group.appendChild(optionsWrap);
+        if (field.hint !== undefined && field.hint !== '') {
+          group.appendChild(el('p', { className: 'dialog-field-hint', text: field.hint }));
+        }
+        fieldsContainer.appendChild(group);
+        continue;
+      }
       if (type === 'checkbox') {
         const input = el('input', {
           id: inputId,
@@ -98,7 +128,17 @@ export function openFormDialog(
           checked: field.value === true,
         });
         fieldElements.set(field.name, input);
-        const label = el('label', { className: 'dialog-field dialog-field-checkbox', attrs: { for: inputId } }, input, el('span', { text: field.label }));
+        const label = el('label', {
+          className: 'dialog-field dialog-field-checkbox',
+          attrs: { for: inputId },
+        });
+        label.appendChild(input);
+        if (field.color !== undefined) {
+          const swatch = el('span', { className: 'dialog-checkbox-swatch', ariaHidden: true });
+          swatch.style.backgroundColor = normalizeTagColor(field.color);
+          label.appendChild(swatch);
+        }
+        label.appendChild(el('span', { text: field.label }));
         fieldsContainer.appendChild(label);
         if (field.hint !== undefined && field.hint !== '') {
           fieldsContainer.appendChild(el('p', { className: 'dialog-field-hint', text: field.hint }));
@@ -120,6 +160,58 @@ export function openFormDialog(
         }
         fieldElements.set(field.name, select);
         wrapper.appendChild(select);
+      } else if (type === 'color') {
+        const input = el('input', {
+          id: inputId,
+          name: field.name,
+          type: 'color',
+          className: 'dialog-color-input',
+          value: normalizeTagColor(field.value),
+        });
+        const valueLabel = el('span', {
+          className: 'dialog-color-value',
+          text: normalizeTagColor(field.value).toUpperCase(),
+        });
+        fieldElements.set(field.name, input);
+        wrapper.appendChild(el('div', { className: 'dialog-color-row' }, input, valueLabel));
+        const presets = field.options ?? [];
+        if (presets.length > 0) {
+          const presetWrap = el('div', {
+            className: 'dialog-color-presets',
+            role: 'group',
+            ariaLabel: `${field.label}预设`,
+          });
+          const presetButtons: HTMLButtonElement[] = [];
+          const syncColor = (): void => {
+            const current = input.value.toLowerCase();
+            valueLabel.textContent = current.toUpperCase();
+            for (const button of presetButtons) {
+              const selected = button.getAttribute('data-color') === current;
+              button.classList.toggle('is-selected', selected);
+              button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+            }
+          };
+          for (const preset of presets) {
+            const button = el('button', {
+              className: 'dialog-color-preset',
+              type: 'button',
+              title: preset.label,
+              ariaLabel: preset.label,
+              ariaPressed: preset.value === input.value,
+              attrs: { 'data-color': preset.value.toLowerCase() },
+            });
+            button.style.backgroundColor = preset.value;
+            button.addEventListener('click', () => {
+              input.value = preset.value.toLowerCase();
+              syncColor();
+            });
+            presetButtons.push(button);
+            presetWrap.appendChild(button);
+          }
+          input.addEventListener('input', syncColor);
+          syncColor();
+          wrapper.appendChild(presetWrap);
+        }
       } else {
         const input = el('input', {
           id: inputId,
@@ -160,6 +252,13 @@ export function openFormDialog(
   function collectValues(): Record<string, string | boolean> {
     const values: Record<string, string | boolean> = {};
     for (const field of fields) {
+      if (field.type === 'radio') {
+        const checked = radioGroups.get(field.name)?.find((input) => input.checked);
+        if (checked) {
+          values[field.name] = checked.value;
+        }
+        continue;
+      }
       const element = fieldElements.get(field.name);
       if (!element) {
         continue;
