@@ -21,9 +21,18 @@ export interface RulesView {
 
 export const RULE_MATCH_FIELD_LABELS: Record<RuleMatchField, string> = {
   domain: '域名后缀',
-  url: 'URL 子串',
-  title: '标题子串',
+  url: 'URL 包含',
+  title: '页面标题包含',
 };
+
+export const RULE_MATCH_FIELD_OPTIONS: ReadonlyArray<{
+  value: RuleMatchField;
+  label: string;
+}> = [
+  { value: 'domain', label: '域名' },
+  { value: 'url', label: 'URL' },
+  { value: 'title', label: '页面标题' },
+];
 
 export function describeRuleMatch(rule: Pick<AutoRule, 'matchField' | 'pattern'>): string {
   return `${RULE_MATCH_FIELD_LABELS[rule.matchField]}：${rule.pattern}`;
@@ -87,21 +96,19 @@ export function createRulesView(deps: RulesViewDeps): RulesView {
       },
       {
         name: 'matchField',
-        label: '匹配方式',
-        type: 'select' as const,
+        label: '匹配依据',
+        type: 'radio' as const,
         value: editing?.matchField ?? 'domain',
-        options: (['domain', 'url', 'title'] as const).map((field) => ({
-          value: field,
-          label: RULE_MATCH_FIELD_LABELS[field],
-        })),
+        options: RULE_MATCH_FIELD_OPTIONS,
+        hint: '页面标题指浏览器标签页上显示的标题文本；URL 和页面标题均为不区分大小写的包含匹配。',
       },
       {
         name: 'pattern',
-        label: '匹配模式',
+        label: '匹配内容',
         type: 'text' as const,
         value: editing?.pattern ?? '',
-        placeholder: 'example.com 或 *.example.com',
-        hint: '域名后缀填 example.com 或 *.example.com；URL / 标题为不区分大小写的字面子串。',
+        placeholder: '例如 example.com、/docs 或 产品文档',
+        hint: '域名只填主机名，可写 example.com 或 *.example.com；URL 填网址中包含的文字；页面标题填标题中包含的文字。',
       },
       {
         name: 'targetCategoryId',
@@ -122,6 +129,7 @@ export function createRulesView(deps: RulesViewDeps): RulesView {
       ...tags.map((tag, index) => ({
         name: `tag_${index}`,
         label: `附加 Tag：${tag.name}`,
+        color: tag.color,
         type: 'checkbox' as const,
         value: editing?.addTagIds.includes(tag.id) ?? false,
       })),
