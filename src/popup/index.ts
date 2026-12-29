@@ -15,7 +15,7 @@ import {
   sortCategoriesForSidebar,
 } from '../manager/routes';
 
-type SaveAction = 'selected' | 'all' | 'saveAndClose' | 'openManager';
+type SaveAction = 'current' | 'selected' | 'all' | 'saveAndClose' | 'openManager';
 
 const content = requireQuery<HTMLElement>('#popup-content');
 const subtitle = requireQuery<HTMLElement>('#popup-subtitle');
@@ -25,6 +25,7 @@ const refreshButton = requireQuery<HTMLButtonElement>('#refresh-button');
 const selectionCount = requireQuery<HTMLElement>('#selection-count');
 const categorySelect = requireQuery<HTMLSelectElement>('#category-select');
 const actionHint = requireQuery<HTMLElement>('#popup-action-hint');
+const saveCurrentButton = requireQuery<HTMLButtonElement>('#save-current-button');
 const saveSelectedButton = requireQuery<HTMLButtonElement>('#save-selected-button');
 const saveAllButton = requireQuery<HTMLButtonElement>('#save-all-button');
 const saveCloseButton = requireQuery<HTMLButtonElement>('#save-close-button');
@@ -80,6 +81,10 @@ function selectedEligibleIds(): number[] {
   return Array.from(selectedTabIds).filter((tabId) => eligible.has(tabId));
 }
 
+function activeEligibleTab(): OpenTabInfo | null {
+  return openTabs.find((tab) => tab.active && tab.eligible) ?? null;
+}
+
 function renderErrorPanel(): HTMLElement {
   const panel = el('div', { className: 'error-panel', role: 'alert' });
   panel.appendChild(el('h2', { className: 'state-title', text: '加载失败' }));
@@ -116,7 +121,7 @@ function createTabRow(tab: OpenTabInfo): HTMLElement {
 
   const body = el('div', { className: 'tab-body' });
   const titleRow = el('div', { className: 'tab-title-row' });
-  titleRow.appendChild(el('span', { className: 'tab-title', title: tab.title, text: tab.title }));
+  titleRow.appendChild(el('span', { className: 'tab-title', text: tab.title }));
   if (tab.active) {
     titleRow.appendChild(el('span', { className: 'tab-badge', text: '当前' }));
   }
@@ -129,18 +134,20 @@ function createTabRow(tab: OpenTabInfo): HTMLElement {
     );
   }
   body.appendChild(titleRow);
-  const helperText = tab.domain !== '' ? tab.domain : tab.url !== '' ? tab.url : '无链接';
-  body.appendChild(el('p', { className: 'tab-helper', title: tab.url, text: helperText }));
 
+  const urlHint = tab.url !== '' ? tab.url : '无链接';
+  const rowClass = [
+    'tab-row',
+    tab.active ? 'tab-row-current' : '',
+    tab.eligible ? '' : 'tab-row-disabled tab-row-invalid',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const children: Node[] = [checkbox, createFavicon(tab.eligible ? tab.url : null), body];
   if (tab.eligible && !busy()) {
-    return el('label', { className: 'tab-row' }, ...children);
+    return el('label', { className: rowClass, title: urlHint }, ...children);
   }
-  return el(
-    'div',
-    { className: tab.eligible ? 'tab-row tab-row-disabled' : 'tab-row tab-row-disabled tab-row-invalid' },
-    ...children,
-  );
+  return el('div', { className: rowClass, title: urlHint }, ...children);
 }
 
 function renderList(): void {
@@ -199,6 +206,8 @@ function updateActions(): void {
   categorySelect.value = selectedCategoryId;
   categorySelect.disabled = isBusy;
 
+  saveCurrentButton.disabled = isBusy || activeEligibleTab() === null;
+  saveCurrentButton.textContent = busyAction === 'current' ? '保存中…' : '保存当前页签';
   saveSelectedButton.disabled = isBusy || selectedCount === 0;
   saveSelectedButton.textContent = busyAction === 'selected' ? '保存中…' : '保存选中';
   saveAllButton.disabled = isBusy || eligibleCount === 0;
@@ -215,9 +224,9 @@ function updateActions(): void {
   } else if (eligibleCount === 0) {
     actionHint.textContent = '当前窗口没有可保存的合法标签页，非法页面无法保存。';
   } else if (selectedCount === 0) {
-    actionHint.textContent = `勾选要保存的标签页，或使用“保存全部”（可保存 ${eligibleCount} 个）。`;
+    actionHint.textContent = `勾选要保存的标签页，或使用“保存当前页签”/“保存全部”（可保存 ${eligibleCount} 个）。`;
   } else {
-    actionHint.textContent = '“保存选中”与“保存全部”不会关闭标签页；仅“保存并关闭”会按保护规则关闭已保存的非活动标签页。';
+    actionHint.textContent = '“保存并关闭”会关闭已保存的非活动标签页，其余操作只保存不关闭。';
   }
 }
 
@@ -285,26 +294,44 @@ async function refreshList(clearSelection: boolean): Promise<void> {
   render();
 }
 
-async function save(scope: 'selected' | 'all', mode: 'save' | 'saveAndClose'): Promise<void> {
+async function save(scope: 'current' | 'selected' | 'all' | 'saveAndClose'): Promise<void> {
   if (busy() || state === null) {
     return;
   }
-  const action: SaveAction = scope === 'all' ? 'all' : mode === 'saveAndClose' ? 'saveAndClose' : 'selected';
   let payload: CommandMap['tabs.save']['payload'];
+  let savedIds: number[] = [];
   if (scope === 'all') {
     payload = { scope: 'all', categoryId: selectedCategoryId, mode: 'save' };
   } else {
-    const tabIds = selectedEligibleIds();
+    let tabIds: number[];
+    if (scope === 'current') {
+      const active = activeEligibleTab();
+      tabIds = active === null ? [] : [active.sourceTabId];
+    } else {
+      tabIds = selectedEligibleIds();
+    }
     if (tabIds.length === 0) {
       return;
     }
-    payload = { scope: 'selected', tabIds, categoryId: selectedCategoryId, mode };
+    payload = {
+      scope: 'selected',
+      tabIds,
+      categoryId: selectedCategoryId,
+      mode: scope === 'saveAndClose' ? 'saveAndClose' : 'save',
+    };
+    savedIds = tabIds;
   }
-  busyAction = action;
+  busyAction = scope;
   render();
   try {
     const summary = await client.sendCommand('tabs.save', payload);
-    selectedTabIds.clear();
+    if (scope === 'all') {
+      selectedTabIds.clear();
+    } else {
+      for (const tabId of savedIds) {
+        selectedTabIds.delete(tabId);
+      }
+    }
     const lines = [formatSaveSummary(summary)];
     try {
       const result = await client.sendCommand('browser.listOpenTabs', { scope: 'current' });
@@ -348,16 +375,20 @@ categorySelect.addEventListener('change', () => {
   updateActions();
 });
 
+saveCurrentButton.addEventListener('click', () => {
+  void save('current');
+});
+
 saveSelectedButton.addEventListener('click', () => {
-  void save('selected', 'save');
+  void save('selected');
 });
 
 saveAllButton.addEventListener('click', () => {
-  void save('all', 'save');
+  void save('all');
 });
 
 saveCloseButton.addEventListener('click', () => {
-  void save('selected', 'saveAndClose');
+  void save('saveAndClose');
 });
 
 openManagerButton.addEventListener('click', () => {

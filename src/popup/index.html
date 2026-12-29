@@ -9,9 +9,12 @@
   <body>
     <main class="popup">
       <header class="popup-header">
-        <div class="popup-heading">
-          <h1>CubbyTab</h1>
-          <p id="popup-subtitle">当前窗口</p>
+        <div class="popup-brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="popup-heading">
+            <h1>CubbyTab</h1>
+            <p id="popup-subtitle">当前窗口</p>
+          </div>
         </div>
         <button id="refresh-button" class="btn btn-secondary btn-small" type="button">刷新</button>
       </header>
@@ -27,7 +30,8 @@
         </div>
         <p id="popup-action-hint" class="popup-hint"></p>
         <div class="popup-button-row">
-          <button id="save-selected-button" class="btn btn-primary" type="button">保存选中</button>
+          <button id="save-current-button" class="btn btn-primary" type="button">保存当前页签</button>
+          <button id="save-selected-button" class="btn btn-secondary" type="button">保存选中</button>
           <button id="save-all-button" class="btn btn-secondary" type="button">保存全部</button>
           <button id="save-close-button" class="btn btn-secondary" type="button">保存并关闭</button>
         </div>
